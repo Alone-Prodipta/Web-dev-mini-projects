@@ -94,44 +94,29 @@ auth.get("/me", requireAuth, (req, res) => res.json({ success: true, user: publi
 const diagramRoutes = express.Router();
 diagramRoutes.use(requireAuth);
 
+function validateSavePayload(body: unknown) {
+  const { id, title, nodes, edges, viewport } = (body ?? {}) as Record<string, unknown>;
+  if (typeof title !== "string" || !title.trim()) {
+    return { ok: false as const, error: "title must be a non-empty string." };
+  }
+  // Move additional field/shape checks here
+  return { ok: true as const, data: { id, title: title.trim(), nodes, edges, viewport } };
+}
+
 diagramRoutes.post("/save", async (req, res, next) => {
   try {
-    const { id, title, nodes, edges, viewport } = req.body ?? {};
-    if (typeof title !== "string" || !title.trim()) {
-      return res.status(400).json({ success: false, error: "title must be a non-empty string." });
-    }
-    if (title.trim().length > 120) {
-      return res.status(400).json({ success: false, error: "title must be 120 characters or fewer." });
-    }
-    if (!Array.isArray(nodes) || !Array.isArray(edges)) {
-      return res.status(400).json({ success: false, error: "nodes and edges must be arrays." });
-    }
-    if (viewport !== undefined && (
-      !viewport || typeof viewport !== "object" ||
-      !Number.isFinite(viewport.x) || !Number.isFinite(viewport.y) ||
-      !Number.isFinite(viewport.zoom) || viewport.zoom <= 0
-    )) {
-      return res.status(400).json({ success: false, error: "viewport must contain finite x, y, and positive zoom values." });
-    }
-    if (id && (typeof id !== "string" || !UUID_PATTERN.test(id))) {
-      return res.status(400).json({ success: false, error: "id must be a valid diagram ID." });
+    const parsed = validateSavePayload(req.body);
+    if (!parsed.ok) {
+      return res.status(400).json({ success: false, error: parsed.error });
     }
 
-    const values = { title: title.trim(), nodes, edges, ...(viewport ? { viewport } : {}) };
-    const [diagram] = id
-      ? await db
-          .update(diagrams)
-          .set({ ...values, updatedAt: new Date() })
-          .where(and(eq(diagrams.id, id), eq(diagrams.ownerId, req.user.id)))
-          .returning()
-      : await db.insert(diagrams).values({ ...values, ownerId: req.user.id }).returning();
-    if (!diagram) return res.status(404).json({ success: false, error: "Diagram not found." });
-    return res.json({ success: true, diagram: serializeDiagram(diagram) });
-  } catch (error) {
-    return next(error);
+    // Delegate persistence logic to a helper/service function
+    const saved = await saveDiagram(parsed.data);
+    return res.status(200).json({ success: true, data: saved });
+  } catch (err) {
+    next(err);
   }
 });
-
 diagramRoutes.get("/", async (req, res, next) => {
   try {
     const requestedLimit = Number.parseInt(req.query.limit, 10);
